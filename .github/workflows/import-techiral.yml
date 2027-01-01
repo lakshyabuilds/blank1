@@ -1,0 +1,70 @@
+name: Import Techiral website
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-techiral.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    if: github.repository == 'lakshyabuilds/blank1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Import and verify public website files
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, re, concurrent.futures, subprocess
+          from pathlib import Path
+          from urllib.request import urlopen
+          base = 'https://techiral-portfolio.modestthistle1025.chatgpt.site/'
+          root = Path('site')
+          assert not root.exists(), 'Site already exists; refusing to overwrite.'
+          root.mkdir()
+          def take(path):
+              assert re.fullmatch(r'[\w./-]+', path) and '..' not in path
+              dest = root/path
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              for i in range(3):
+                  try:
+                      with urlopen(base+path, timeout=35) as response:
+                          content = response.read()
+                      dest.write_bytes(content)
+                      return
+                  except Exception:
+                      if i == 2: raise
+          take('catalog.js')
+          catalog = json.loads((root/'catalog.js').read_text().removeprefix('window.TECHIRAL_CATALOG=').strip().removesuffix(';'))
+          assert len(catalog) == 72
+          paths = ['index.html','styles.css','app.js'] + [x['poster'] for x in catalog]
+          paths += ['assets/'+x+'.ttf' for x in ['body','condensed','display','mono']]
+          for x in ['apparel','beauty','cinema','property','property-sky','story']:
+              paths += ['assets/'+x+'.jpg','assets/'+x+'-loop.mp4']
+          with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+              list(pool.map(take,paths))
+          # Remove only the hosting provider’s injected script from the copied HTML.
+          index = root/"index.html"
+          html = index.read_text()
+          html = re.sub(r"<script>\(function\(\)\{function c\(\).*?window\.__CF\$cv\$params.*?</script>", "", html, flags=re.S)
+          index.write_text(html)
+          digest = hashlib.sha256()
+          for p in sorted(root.rglob('*')):
+              if p.is_file(): digest.update(str(p.relative_to(root)).encode()+b'\0'+hashlib.sha256(p.read_bytes()).digest())
+          assert digest.hexdigest() == '3d1f142ac91a077390fd3c4fa57fb506cdd4a14a07f6e91f9625b504f6f06657', 'Website content changed; stop without committing.'
+          Path('scripts').mkdir()
+          Path('package.json').write_text(json.dumps({'name':'techiral-portfolio','version':'1.0.0','private':True,'scripts':{'build':'node scripts/build.mjs'}},indent=2)+'\n')
+          Path('scripts/build.mjs').write_text("import {cp,mkdir,rm} from 'node:fs/promises';\nawait rm('out',{recursive:true,force:true});\nawait mkdir('out',{recursive:true});\nawait cp('site','out',{recursive:true});\n")
+          Path('.gitignore').write_text('/out/\n/node_modules/\n.env\n.env.*\n')
+          Path('netlify.toml').write_text('[build]\n  command = "npm run build"\n  publish = "out"\n')
+          Path('vercel.json').write_text(json.dumps({'framework':None,'buildCommand':'npm run build','outputDirectory':'out'},indent=2)+'\n')
+          Path('README.md').write_text('# Techiral Studio\n\nStatic site with 72 portfolio entries, filters, pricing and project enquiries. Run `npm run build` to generate `out/` for Vercel or Netlify. Edit website files under `site/`.\n')
+          PY
+          node --check site/app.js
+          npm run build
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add site scripts package.json .gitignore netlify.toml vercel.json README.md
+          git commit -m 'Publish Techiral AI advertising portfolio'
+          git push origin HEAD:main
